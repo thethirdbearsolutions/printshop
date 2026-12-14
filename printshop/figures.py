@@ -517,6 +517,9 @@ class Figure:
     colours: list  # the merged colours, '#RRGGBB'
     base: bool
     notes: list = field(default_factory=list)  # what the build had to change, for the print notes
+    grips: dict = field(default_factory=dict)  # hand name -> {"centre": [x, y, z] of its ring, "part": its part}
+    held: dict = field(default_factory=dict)  # prop name -> the hands holding it (move a prop to another
+    # hand by the difference of the two rings' centres: every ring is vertical, every bar the same)
 
     @property
     def assembled(self) -> Manifold:
@@ -856,7 +859,9 @@ def build_figure(sprite: Sprite, name: str, rig: Rig | None = None, height_mm: f
         objs = [(hexes[c], m.translate(offsets[n])) for c, m in sorted(parts[n].items()) if not m.is_empty()]
         kind = "prop" if n in is_prop else ("body" if n == "body" else ("head" if n == "head" else "arm"))
         built.append(Part(n, kind, objs, voxels[n], lying=n in is_prop))
-    fig = Figure(name, pitch, k, built, hexes, base=False, notes=notes)
+    fig = Figure(name, pitch, k, built, hexes, base=False, notes=notes,
+                 grips={n: {"centre": [float(v) for v in c], "part": h} for n, (c, _, _, h) in grips.items()},
+                 held={p.name: list(p.held_by) for p in rig.props})
 
     # A base, if asked or needed: the body stands on it.
     stands, margin = stability(fig.assembled)
@@ -877,6 +882,8 @@ def build_figure(sprite: Sprite, name: str, rig: Rig | None = None, height_mm: f
                                  .translate([cx, -text_band / 2, 0])))
         for p in built:
             p.objects = [(c, m.translate([0, text_band / 2, base_height])) for c, m in p.objects]
+        for gr in fig.grips.values():
+            gr["centre"] = [gr["centre"][0], gr["centre"][1] + text_band / 2, gr["centre"][2] + base_height]
         fig.base = True
     return fig
 
