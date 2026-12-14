@@ -1,0 +1,14 @@
+{
+  "name": "tobias", "label": "TOBIAS", "sprite": "cozy-beaver-front/game/sprite.px",
+  "height_mm": 52, "colours": 7,
+  "head": {"rects": [[0, 0, 47, 23]]}, "neck_y": 24,
+  "arms": [
+    {"name": "arm_l", "region": {"rects": [[0, 26, 7, 45]]}, "cut": 8, "side": "left", "shoulder_y": 31.5,
+     "grip": {"name": "hand_l", "x": 4.5, "y": 42.0}},
+    {"name": "arm_r", "region": {"rects": [[38, 26, 47, 45]]}, "cut": 38, "side": "right", "shoulder_y": 31.5,
+     "grip": {"name": "hand_r", "x": 42.5, "y": 41.5}}
+  ],
+  "props": [
+    {"name": "basket", "region": {"rects": [[36, 44, 47, 55]], "keys": "ibBqpPI"}, "held_by": ["hand_r"]}
+  ]
+}

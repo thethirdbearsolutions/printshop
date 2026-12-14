@@ -1,0 +1,113 @@
+{
+  "name": "thornwick",
+  "label": "THORNWICK",
+  "sprite": "elk-front/game/sprite4.px",
+  "height_mm": 68,
+  "colours": 7,
+  "head": {
+    "rects": [
+      [
+        0,
+        0,
+        47,
+        84
+      ]
+    ]
+  },
+  "neck_y": 85,
+  "arms": [
+    {
+      "name": "arm_l",
+      "region": {
+        "rects": [
+          [
+            0,
+            88,
+            8,
+            111
+          ]
+        ]
+      },
+      "cut": 9,
+      "side": "left",
+      "shoulder_y": 93.5,
+      "grip": {
+        "name": "hand_l",
+        "x": 6.0,
+        "y": 106.5
+      }
+    },
+    {
+      "name": "arm_r",
+      "region": {
+        "rects": [
+          [
+            35,
+            88,
+            47,
+            106
+          ]
+        ]
+      },
+      "cut": 35,
+      "side": "right",
+      "shoulder_y": 93.5,
+      "grip": {
+        "name": "hand_r",
+        "x": 37.5,
+        "y": 103.0
+      }
+    }
+  ],
+  "props": [
+    {
+      "name": "sword",
+      "region": {
+        "rects": [
+          [
+            0,
+            102,
+            9,
+            127
+          ]
+        ],
+        "keys": "&Yy+{ELsli[]8R?"
+      },
+      "held_by": [
+        "hand_l"
+      ]
+    },
+    {
+      "name": "shield",
+      "region": {
+        "rects": [
+          [
+            30,
+            104,
+            41,
+            123,
+            "][LlsEWwSOYy+&{"
+          ],
+          [
+            42,
+            104,
+            47,
+            123
+          ],
+          [
+            32,
+            119,
+            41,
+            123
+          ]
+        ]
+      },
+      "held_by": [
+        "hand_r"
+      ]
+    }
+  ],
+  "min_feature": 2.1,
+  "depth_gain": 0.9,
+  "max_half": 9
+}

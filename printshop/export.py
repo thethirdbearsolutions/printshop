@@ -34,9 +34,10 @@ def write_stl(parts, path: str, header: str = "printshop") -> int:
 
 
 def write_3mf(objects, path: str) -> None:
-    """objects: list of (name, Manifold, "#RRGGBB" or None). Each becomes its own object, so a
-    multi-colour printer can give each its own filament and a slicer can arrange them."""
-    colours = sorted({c for _, _, c in objects if c})
+    """objects: list of (name, Manifold, "#RRGGBB" or None[, group]). Each becomes its own object, so a
+    multi-colour printer can give each its own filament and a slicer can arrange them. Objects sharing a
+    group are written as the parts of one object (a figure's arm: its colours), which a slicer moves as one."""
+    colours = sorted({o[2] for o in objects if o[2]})
     cidx = {c: i for i, c in enumerate(colours)}
     out = ['<?xml version="1.0" encoding="UTF-8"?>',
            '<model unit="millimeter" xml:lang="en-US" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02">',
@@ -44,8 +45,11 @@ def write_3mf(objects, path: str) -> None:
     if colours:
         out.append('<basematerials id="1">' + "".join(
             f'<base name="c{i}" displaycolor="{c}FF"/>' for i, c in enumerate(colours)) + "</basematerials>")
-    build = []
-    for k, (name, m, colour) in enumerate(objects, start=2):
+    build, groups = [], {}
+    k = 2
+    for o in objects:
+        name, m, colour = o[:3]
+        group = o[3] if len(o) > 3 else None
         v, t = _mesh_arrays(m)
         mat = f' pid="1" pindex="{cidx[colour]}"' if colour else ""
         out.append(f'<object id="{k}" name="{name}" type="model"{mat}><mesh><vertices>')
@@ -53,7 +57,16 @@ def write_3mf(objects, path: str) -> None:
         out.append("</vertices><triangles>")
         out.append("".join(f'<triangle v1="{a}" v2="{b}" v3="{c}"/>' for a, b, c in t))
         out.append("</triangles></mesh></object>")
+        if group is None:
+            build.append(f'<item objectid="{k}"/>')
+        else:
+            groups.setdefault(group, []).append(k)
+        k += 1
+    for group, ids in groups.items():
+        out.append(f'<object id="{k}" name="{group}" type="model"><components>'
+                   + "".join(f'<component objectid="{i}"/>' for i in ids) + "</components></object>")
         build.append(f'<item objectid="{k}"/>')
+        k += 1
     out += ["</resources>", "<build>" + "".join(build) + "</build>", "</model>"]
     with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
         z.writestr("[Content_Types].xml",

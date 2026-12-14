@@ -3,6 +3,8 @@
     printshop card OUT_DIR [--profile fdm-0.4]          tolerance card: 2x2 plates sweeping stud/tube fit
     printshop brick WxL OUT.stl [--plates 3]             one brick (3 plates) or plate (1)
     printshop joints OUT_DIR [--profile fdm-0.4]         print-in-place hinge and ball joint test pieces
+    printshop figure SPRITE OUT_DIR [--rig RIG.json]      a figurine from a .px sprite (or 1x PNG): a statue,
+                                                          or with a rig, jointed parts, grip hands and props
 """
 from __future__ import annotations
 
@@ -13,6 +15,7 @@ import os
 from .bricks import brick, tolerance_card
 from .checks import check
 from .export import write_3mf, write_stl
+from .figures import figure_from_file, write_figure
 from .joints import ball_joint, hinge
 from .preview import PALETTE, render
 from .profiles import PROFILES
@@ -33,6 +36,16 @@ def main(argv=None) -> None:
     b = sub.add_parser("brick"); b.add_argument("size"); b.add_argument("out"); b.add_argument("--plates", type=int, default=3)
     b.add_argument("--profile", default="fdm-0.4")
     j = sub.add_parser("joints"); j.add_argument("out"); j.add_argument("--profile", default="fdm-0.4")
+    f = sub.add_parser("figure", help="a figurine from a pixel-art sprite")
+    f.add_argument("sprite"); f.add_argument("out")
+    f.add_argument("--rig", help="rig JSON: head, arms, grips, props, and build settings")
+    f.add_argument("--name"); f.add_argument("--frame"); f.add_argument("--label", help="name to emboss on a base")
+    f.add_argument("--height", type=float, dest="height_mm", help="the figure's height in mm, base excluded")
+    f.add_argument("--colours", type=int, help="merge the sprite's colours down to this many")
+    f.add_argument("--min-feature", type=float, dest="min_feature", help="thinnest feature in mm (>= min_wall)")
+    f.add_argument("--base", action=argparse.BooleanOptionalAction, default=None,
+                   help="stand it on a round base (default: only if it would not stand without one)")
+    f.add_argument("--profile", default="fdm-0.4")
     a = ap.parse_args(argv)
     profile = PROFILES[a.profile]
 
@@ -44,6 +57,10 @@ def main(argv=None) -> None:
         m = brick(w, l, a.plates, profile)
         write_stl(m, a.out)
         print(json.dumps(check(m).__dict__))
+    elif a.cmd == "figure":
+        fig = figure_from_file(a.sprite, name=a.name, frame=a.frame, rig=a.rig, profile=profile, label=a.label,
+                               height_mm=a.height_mm, colours=a.colours, min_feature=a.min_feature, base=a.base)
+        print(json.dumps(write_figure(fig, a.out), indent=1))
     elif a.cmd == "joints":
         os.makedirs(a.out, exist_ok=True)
         h_a, h_b = hinge(profile=profile)

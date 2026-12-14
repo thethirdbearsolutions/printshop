@@ -1,0 +1,75 @@
+{
+  "name": "mallow",
+  "label": "MALLOW",
+  "sprite": "skunk-cleric/game/sprite.px",
+  "height_mm": 62,
+  "colours": 7,
+  "head": {
+    "rects": [
+      [
+        10,
+        67,
+        38,
+        90
+      ]
+    ]
+  },
+  "neck_y": 91,
+  "arms": [
+    {
+      "name": "arm_l",
+      "region": {
+        "rects": [
+          [
+            0,
+            92,
+            9,
+            111
+          ]
+        ]
+      },
+      "cut": 10,
+      "side": "left",
+      "shoulder_y": 95.5,
+      "grip": {
+        "name": "hand_l",
+        "x": 5.5,
+        "y": 105.5,
+        "up": true,
+        "down": true
+      }
+    }
+  ],
+  "props": [
+    {
+      "name": "staff",
+      "region": {
+        "rects": [
+          [
+            0,
+            47,
+            12,
+            58
+          ],
+          [
+            2,
+            59,
+            8,
+            127,
+            "Lm"
+          ]
+        ]
+      },
+      "held_by": [
+        "hand_l"
+      ]
+    }
+  ],
+  "grips": [
+    {
+      "name": "hand_r",
+      "x": 39.0,
+      "y": 106.0
+    }
+  ]
+}
