@@ -1,6 +1,6 @@
 """Build the pxart blog's cast as articulated figurines: Tobias, Thornwick, Sister Mallow and Hazel Crumb.
 
-    python examples/cast.py OUT_DIR [NAME ...] [--base]
+    python examples/cast.py OUT_DIR [NAME ...] [--base] [--smooth 0.5] [--lego]
 
 The sprites are not in this repo. Each rig in examples/cast/ names its sprite relative to the pxart-site
 checkout's blog/research folder: set PXART_RESEARCH, or keep pxart-site beside this repo. Writes each
@@ -39,11 +39,17 @@ def build(name: str, **kw):
 def main(argv=None) -> None:
     args = list(sys.argv[1:] if argv is None else argv)
     base = True if "--base" in args else None
-    args = [a for a in args if a != "--base"]
+    lego = "minifig" if "--lego" in args else None
+    smooth = None
+    if "--smooth" in args:
+        i = args.index("--smooth")
+        smooth = float(args[i + 1])
+        del args[i:i + 2]
+    args = [a for a in args if a not in ("--base", "--lego")]
     out, names = args[0], args[1:] or list(rigs())
     figures, reports = [], {}
     for n in names:
-        fig = build(n, base=base)
+        fig = build(n, base=base, smooth=smooth, lego=lego)
         reports[n] = write_figure(fig, out)
         figures.append(fig)
         r = reports[n]

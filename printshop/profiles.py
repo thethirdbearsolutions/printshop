@@ -27,14 +27,22 @@ class Profile:
     min_wall: float = 1.2  # thinnest feature worth printing
     joint_clearance: float = 0.35  # gap between moving parts printed in place
     xy_compensation: float = 0.0  # added to holes, subtracted from pegs, to undo the printer's bulge
+    grip_fit: float = 0.05  # radial clearance of a grip hand's bore round its bar
+    #: The minifig interface (`--lego minifig`): LEGO's own sizes, and this printer's fits for them.
+    lego_bar: float = 3.18  # the bar a minifig hand holds (and its accessories carry)
+    lego_grip_fit: float = 0.0  # a hand's bore round that bar: snug, so equipment stays where it is posed
+    anti_stud_fit: float = 0.0  # radial clearance of a sole's stud hole round a 4.8 mm stud
+    minifig_height: float = 40.0  # a minifig's height, the default height of a minifig-mode figure
 
     def tuned(self, **kw) -> "Profile":
         return replace(self, **kw)
 
 
 #: Starting point for a well-calibrated FDM printer with a 0.4 mm nozzle.
-FDM_04 = Profile(name="fdm-0.4", min_wall=1.2, joint_clearance=0.35, xy_compensation=0.05)
+FDM_04 = Profile(name="fdm-0.4", min_wall=1.2, joint_clearance=0.35, xy_compensation=0.05, lego_grip_fit=0.0,
+                 anti_stud_fit=0.02)
 #: Starting point for a hobby resin printer. Fits are tighter; parts are stiffer, so clutch is less forgiving.
-RESIN = Profile(name="resin", min_wall=0.8, joint_clearance=0.2, xy_compensation=0.0)
+RESIN = Profile(name="resin", min_wall=0.8, joint_clearance=0.2, xy_compensation=0.0, lego_grip_fit=0.0,
+                anti_stud_fit=0.0)
 
 PROFILES = {p.name: p for p in (FDM_04, RESIN)}

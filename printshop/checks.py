@@ -71,3 +71,37 @@ def check(m: Manifold) -> Report:
     return Report(pieces=len(m.decompose()), genus=m.genus(), volume_cm3=round(m.volume() / 1000, 2),
                   size_mm=tuple(round(float(x), 1) for x in hi - lo), stands=stands,
                   stability_margin_mm=round(margin, 2))
+
+
+def voxelize(m: Manifold, cell: float) -> tuple[np.ndarray, np.ndarray]:
+    """Sample a solid on a grid of `cell` mm: (inside (X, Y, Z), the grid's low corner). Each slice through
+    the cells' centres is filled by an even-odd scanline at the cells' centres."""
+    lo, hi = np.array(m.bounding_box()).reshape(2, 3)
+    lo, hi = lo - cell, hi + cell
+    n = np.ceil((hi - lo) / cell).astype(int)
+    grid = np.zeros(n, bool)
+    xc = lo[0] + (np.arange(n[0]) + 0.5) * cell
+    yc = lo[1] + (np.arange(n[1]) + 0.5) * cell
+    for k in range(n[2]):
+        polys = m.slice(lo[2] + (k + 0.5) * cell).to_polygons()
+        if not len(polys):
+            continue
+        edges = np.concatenate([np.stack([np.asarray(q), np.roll(np.asarray(q), -1, 0)], 1) for q in polys])
+        (x0, y0), (x1, y1) = edges[:, 0].T, edges[:, 1].T
+        for j, y in enumerate(yc):
+            hit = (y0 <= y) != (y1 <= y)
+            if not hit.any():
+                continue
+            xs = np.sort(x0[hit] + (y - y0[hit]) * (x1[hit] - x0[hit]) / (y1[hit] - y0[hit]))
+            inside = (np.searchsorted(xs, xc) % 2) == 1
+            grid[:, j, k] = inside
+    return grid, lo
+
+
+def thinnest_feature(m: Manifold, cell: float = 0.15, levels=None) -> float:
+    """The thinnest feature of a solid (mm), measured as `smooth.thinnest_feature` does: the largest diameter
+    2r such that every bit of it lies within 0.75 r of a ball of radius r inside it. Resolution: one cell."""
+    from .smooth import thinnest_feature as measure
+
+    grid, _ = voxelize(m, cell)
+    return measure(grid, cell, levels)

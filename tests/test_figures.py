@@ -172,3 +172,19 @@ def test_cast_figure_prints(name):
     assert r["stands"]
     assert spec["height_mm"] - 2.5 <= r["height_mm"] <= spec["height_mm"] + 0.5
     assert 4 <= len(r["colours"]) <= 8
+
+
+@pytest.mark.skipif(not os.path.isdir(RESEARCH), reason="pxart-site's sprites are not here")
+@pytest.mark.parametrize("name,smooth", [("thornwick", 0.5)])
+def test_cast_figure_prints_smoothed(name, smooth):
+    """The hardest of the cast (antlers, a sword and a shield) smoothed: still whole, thick enough, standing."""
+    rig = os.path.join(CAST, f"{name}.json")
+    with open(rig) as f:
+        spec = json.load(f)
+    fig = figure_from_file(os.path.join(RESEARCH, spec["sprite"]), rig=rig, smooth=smooth)
+    r = report(fig)
+    for part, info in r["parts"].items():
+        assert info["pieces"] == 1, part
+        assert info["thinnest_mm"] >= FDM_04.min_wall - 1e-6, part
+    _no_overlaps(fig)
+    assert r["stands"]

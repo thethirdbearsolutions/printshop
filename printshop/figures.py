@@ -35,12 +35,13 @@ import numpy as np
 from manifold3d import Manifold, OpType
 from PIL import Image
 
-from .geom import box, cylinder
-from .joints import PEG_DIAMETER, PEG_LENGTH, grip_bar, grip_clip, snap_peg, snap_socket
+from .geom import box, cylinder, place
+from .joints import PEG_BULB, PEG_DIAMETER, PEG_LENGTH, grip_bar, grip_clip, snap_peg, snap_socket
 from .checks import stability
 from .profiles import FDM_04, Profile
 
 BAR_REACH = 2.5  # how far an accessory's bar runs past the hand's ring, each way it may
+SMOOTH_DETAIL_PX = 2  # at smooth = 1, front-only colour details (eyes) run this many voxels deeper
 
 # --------------------------------------------------------------------------------------------- reading
 
@@ -496,6 +497,7 @@ class Part:
     objects: list  # [(colour "#RRGGBB", Manifold)], disjoint, in assembled position
     voxels: np.ndarray  # occupancy (X, Y, Z) of its pixel voxels, for the wall check
     lying: bool = False  # prints lying on its back (props), else upright as assembled
+    thinnest_mm: float | None = None  # measured on a smoothed surface (None: from the voxels)
 
     @property
     def solid(self) -> Manifold:
@@ -517,9 +519,12 @@ class Figure:
     colours: list  # the merged colours, '#RRGGBB'
     base: bool
     notes: list = field(default_factory=list)  # what the build had to change, for the print notes
+    smooth: float = 0.0  # 0: crisp pixel-voxels; up to 1: a soft, sculpted surface
     grips: dict = field(default_factory=dict)  # hand name -> {"centre": [x, y, z] of its ring, "part": its part}
     held: dict = field(default_factory=dict)  # prop name -> the hands holding it (move a prop to another
     # hand by the difference of the two rings' centres: every ring is vertical, every bar the same)
+    joints: dict = field(default_factory=dict)  # swivel name -> {"socket", "peg": part names, "mouth", "axis"}
+    lego: dict | None = None  # minifig mode: the sole's studs and the interface sizes
 
     @property
     def assembled(self) -> Manifold:
@@ -586,10 +591,11 @@ def overhang_area(occ: np.ndarray, pitch: float, lying: bool = False) -> float:
     return float((exposed & ~ok).sum()) * pitch * pitch
 
 
-def _columns(idx, front, back, fill, small, x0, zt0, pitch, y0=0.0):
+def _columns(idx, front, back, fill, small, x0, zt0, pitch, y0=0.0, extra=0):
     """Boxes for pixel columns, merged along rows: {colour index: [Manifold]}. A column runs from -front to
     +back voxels (plus y0 mm). Where fill >= 0 the column is its own colour only at the front (one voxel
-    for a small detail, else the front half) and the fill colour behind."""
+    for a small detail, else the front half) and the fill colour behind. extra: voxels more of the front
+    colour behind that (for a smoothed surface, which may sink below the voxels' front face)."""
     h, w = idx.shape
     out = {}
     for y in range(h):
@@ -605,6 +611,8 @@ def _columns(idx, front, back, fill, small, x0, zt0, pitch, y0=0.0):
             f, b, c, behind, tiny = key
             depth = f + b
             n = depth if behind < 0 else (1 if tiny else max(1, f))
+            if extra and n < depth:
+                n = min(depth, n + extra)
             z = zt0 - (y + 1) * pitch
             xm, wm = x0 + x * pitch, (x1 - x) * pitch
             out.setdefault(c, []).append(box([wm, n * pitch, pitch], center=False).translate([xm, y0 - f * pitch, z]))
@@ -613,6 +621,68 @@ def _columns(idx, front, back, fill, small, x0, zt0, pitch, y0=0.0):
                                                   .translate([xm, y0 + (n - f) * pitch, z]))
             x = x1
     return out
+
+
+def _colour_grid(idx, front, back, fill, small, extra=0) -> np.ndarray:
+    """The colour index of every voxel (X, Y, Z), laid out as `occupancy` lays them out, -1 where empty: the
+    same colouring `_columns` builds as boxes."""
+    F, B = int(front.max(initial=0)), int(back.max(initial=0))
+    yv = np.arange(-F, B)[None, None, :]  # each voxel's low face, in voxels
+    f, b = front[..., None], back[..., None]
+    depth = f + b
+    n = np.where(fill[..., None] < 0, depth, np.where(small[..., None], 1, np.maximum(1, f)))
+    if extra:
+        n = np.where(n < depth, np.minimum(depth, n + extra), n)
+    occ = (idx[..., None] >= 0) & (yv >= -f) & (yv < b)
+    lab = np.where(yv < -f + n, idx[..., None], fill[..., None])
+    lab = np.where(occ, lab, -1)  # (H, W, Y)
+    return np.transpose(lab, (1, 2, 0))[:, :, ::-1]
+
+
+def _smooth_part(objs: dict, labels: np.ndarray, origin, pitch: float, smooth: float, min_wall: float,
+                 min_feature: float, bed: str, keep: list | None = None) -> tuple[dict, float]:
+    """A part's colour objects, smoothed: the voxels' surface blurred (`smooth.smooth_solid`), each colour
+    keeping its own voxels and the new surface nearest them. keep: zones (round a joint's socket or a peg's
+    root) where the voxels stay, so smoothing never thins the wall round a joint. Returns (objects, thinnest
+    feature in mm)."""
+    from . import smooth as sm
+
+    occ = labels >= 0
+    nz = np.argwhere(occ)
+    lo, hi = nz.min(0), nz.max(0) + 1
+    occ = occ[lo[0]:hi[0], lo[1]:hi[1], lo[2]:hi[2]]
+    lab = labels[lo[0]:hi[0], lo[1]:hi[1], lo[2]:hi[2]]
+    org = np.asarray(origin, float) + lo * pitch
+    solid, info = sm.smooth_solid(occ, org, pitch, smooth, min_feature, bed)
+    sub, pad, cell = info["sub"], info["pad"], info["cell"]
+    fine = np.pad(lab.repeat(sub, 0).repeat(sub, 1).repeat(sub, 2), pad, constant_values=-1)
+    near = info["field"] < 1.0  # every grid point within a cell of the new surface, or inside it
+    spread = sm.nearest_labels(fine, pad)
+    corner = info["grid_origin"] - cell / 2
+    regions = {}
+    for c in objs:
+        boxes = sm.runs_to_boxes(near & (fine < 0) & (spread == c), corner, cell)
+        zone = objs[c]
+        if boxes:
+            zone = zone + Manifold.batch_boolean(boxes, OpType.Add)
+        regions[c] = solid ^ zone
+    dominant = max(regions, key=lambda c: regions[c].volume())
+    others = [m for c, m in regions.items() if c != dominant and not m.is_empty()]
+    regions[dominant] = solid - Manifold.batch_boolean(others, OpType.Add) if others else solid
+    if keep:
+        kz = Manifold.batch_boolean(keep, OpType.Add)
+        regions = {c: (regions[c] - kz) + (objs[c] ^ kz) for c in regions}
+    # The thinnest feature of the new surface, above the bed (the grid below it is the mirror image).
+    inside = info["field"] < 0
+    if bed == "z-":
+        inside = inside[:, :, pad:]
+    elif bed == "y+":
+        inside = inside[:, :pad + occ.shape[1] * sub, :]
+    # (Measured on the sampling grid, so to within a cell or two: the voxels themselves measure min_feature
+    # less about a cell.)
+    levels = sorted({round(min_wall * 0.75, 2), min_wall, round(max(min_wall, min_feature - 2 * cell), 2)})
+    thin = sm.thinnest_feature(inside, cell, levels=levels)
+    return {c: m for c, m in regions.items() if not m.is_empty()}, thin
 
 
 def _paint(objects: dict, add: Manifold, colour: int) -> dict:
@@ -630,11 +700,25 @@ def build_figure(sprite: Sprite, name: str, rig: Rig | None = None, height_mm: f
                  profile: Profile = FDM_04, base: bool | None = None, label: str | None = None,
                  depth_gain: float = 0.6, max_half: int = 8, detail_px: int = 6, face_px: int = 60,
                  grip_height: float = 4.0, base_height: float = 3.0, min_margin: float = 1.5,
-                 min_feature: float = 0.0) -> Figure:
+                 min_feature: float = 0.0, smooth: float = 0.0, lego: str | None = None) -> Figure:
     """A figure from a front-facing sprite. height_mm is the figure's own height, its feet to its top; a base
     adds base_height under it. base=None adds one only if the figure would not stand without it (its centre
     of mass at least min_margin mm inside its footprint). min_feature (mm) thickens thin parts beyond the
-    profile's min_wall, for a sturdier figure."""
+    profile's min_wall, for a sturdier figure. smooth (0 to 1) softens the pixel-voxels into a sculpted
+    surface: 0 is crisp voxels exactly, 1 a soft toy. Joints, sockets, grip rings and bars, and the base are
+    never smoothed (see `smooth.py`).
+
+    lego='minifig' fits the figure to the minifig system: hands sized to the 3.18 mm bar of minifig equipment
+    (and props carrying that bar, so a minifig can hold them), and the feet on a sole one stud deep and two
+    wide with anti-stud holes, so it stands on studs where a minifig stands. The sole replaces the round base.
+    `figure_from_file` then makes it minifig height (profile.minifig_height) unless given a height."""
+    if not 0.0 <= smooth <= 1.0:
+        raise ValueError(f"smooth is from 0 to 1, not {smooth}")
+    if lego not in (None, "minifig"):
+        raise ValueError(f"lego is 'minifig' or None, not {lego!r}")
+    if lego:
+        profile = profile.tuned(pin_diameter=profile.lego_bar, grip_fit=profile.lego_grip_fit)
+        height_mm -= profile.plate_height  # the sole is part of a minifig's height
     rig = rig or Rig()
     notes = []
     keys = sprite.keys
@@ -714,8 +798,35 @@ def build_figure(sprite: Sprite, name: str, rig: Rig | None = None, height_mm: f
     small_all = detail_fill(body_idx, detail_px)
     back_all = back_colours(body_idx, face_px)
 
+    # Where the swivels go, smoothing must not thin the part: these zones keep their voxels (see _smooth_part).
+    bosses = {}
+    if smooth > 0:
+        wall = profile.min_wall + 0.2
+        r_sock = PEG_DIAMETER / 2 + PEG_BULB + 0.15 + profile.xy_compensation + wall
+        depth_sock = PEG_LENGTH + 0.3 + wall
+
+        def zone(at, axis, length, radius):
+            z_ = np.asarray(axis, float)
+            x_ = np.cross(z_, [0, 1, 0] if abs(z_[1]) < 0.9 else [1, 0, 0])
+            x_ /= np.linalg.norm(x_)
+            return place(cylinder(length, radius, segments=48), np.column_stack([x_, np.cross(z_, x_), z_]), at)
+
+        for a in rig.arms:
+            sign = -1.0 if a.side == "right" else 1.0
+            at = [X(a.cut), 0.0, Z(a.shoulder_y)]
+            bosses.setdefault("body", []).append(zone(at, [sign, 0, 0], depth_sock, r_sock))
+            bosses.setdefault(a.name, []).append(zone(at, [-sign, 0, 0], 0.6 + wall, PEG_DIAMETER / 2 + wall))
+        if rig.head is not None and "head" in part_ids:
+            hb = part_ids["head"] >= 0
+            cols_ = np.nonzero(hb[np.nonzero(hb.any(1))[0].max()])[0]
+            nx_ = rig.neck_x if rig.neck_x is not None else (cols_.min() + cols_.max() + 1) / 2
+            at = [X(nx_), 0.0, Z(rig.neck_y)]
+            bosses.setdefault("head", []).append(zone(at, [0, 0, 1], depth_sock, r_sock))
+            bosses.setdefault("body", []).append(zone(at, [0, 0, -1], 0.6 + wall, PEG_DIAMETER / 2 + wall))
+
     parts = {}
     voxels = {}
+    thinnest = {}
     for n, ids in part_ids.items():
         own = ids >= 0
         if n in is_prop:
@@ -731,9 +842,16 @@ def build_figure(sprite: Sprite, name: str, rig: Rig | None = None, height_mm: f
             fill = np.where(own & (back_all != ids), back_all, -1)
             small = np.where(own, small_all, -1)
             y0 = 0.0
-        cols = _columns(ids, front, back_, fill, small >= 0, X(0), Z(0), pitch, y0)
+        extra = int(math.ceil(smooth * SMOOTH_DETAIL_PX)) if smooth > 0 else 0
+        cols = _columns(ids, front, back_, fill, small >= 0, X(0), Z(0), pitch, y0, extra)
         parts[n] = {c: Manifold.batch_boolean(bs, OpType.Add) for c, bs in cols.items()}
         voxels[n] = occupancy(np.where(own, front, 0), np.where(own, back_, 0))
+        if smooth > 0:
+            fr, bk = np.where(own, front, 0), np.where(own, back_, 0)
+            labels = _colour_grid(ids, fr, bk, fill, small >= 0, extra)
+            origin = (X(0), y0 - int(fr.max(initial=0)) * pitch, Z(keys.shape[0]))
+            parts[n], thinnest[n] = _smooth_part(parts[n], labels, origin, pitch, smooth, profile.min_wall,
+                                                 k * pitch, "y+" if n in is_prop else "z-", bosses.get(n))
 
     def colour_at(n, sx, sy, r_px=3):
         ids = part_ids[n]
@@ -747,6 +865,7 @@ def build_figure(sprite: Sprite, name: str, rig: Rig | None = None, height_mm: f
 
     # Shoulders: the arm moves out by the clearance; its peg crosses the gap into a socket in the body.
     offsets = {n: np.zeros(3) for n in parts}
+    joints = {}  # part name -> its swivel: the socket's mouth (assembled), the axis into the socket
     for a in rig.arms:
         sign = -1.0 if a.side == "right" else 1.0  # direction from the arm into the body
         offsets[a.name] = np.array([-sign * g, 0, 0])
@@ -760,6 +879,7 @@ def build_figure(sprite: Sprite, name: str, rig: Rig | None = None, height_mm: f
         sock = at(snap_socket(PEG_LENGTH, PEG_DIAMETER, profile), 0.0)
         parts[a.name] = _paint(parts[a.name], peg.translate(-offsets[a.name]), colour_at(a.name, a.cut - (1 if sign > 0 else -1) * 1, a.shoulder_y))
         parts["body"] = _cut(parts["body"], sock)
+        joints[a.name] = {"socket": "body", "peg": a.name, "mouth": [face, 0.0, z], "axis": [sign, 0.0, 0.0]}
 
     # Neck: the head moves up by the clearance; a peg on the body's top, a socket in the head.
     if rig.head is not None:
@@ -773,6 +893,7 @@ def build_figure(sprite: Sprite, name: str, rig: Rig | None = None, height_mm: f
         sock = snap_socket(PEG_LENGTH, PEG_DIAMETER, profile, teardrop=False).translate([X(nx), 0, zn])  # head coords
         parts["body"] = _paint(parts["body"], peg, colour_at("body", nx, rig.neck_y + 1))
         parts["head"] = _cut(parts["head"], sock)
+        joints["head"] = {"socket": "head", "peg": "body", "mouth": [X(nx), 0.0, zn + g], "axis": [0.0, 0.0, 1.0]}
 
     # Hands: C-clips. A hand on an arm is moved, if needed, so its ring clears the body by the clearance.
     grips = {}
@@ -830,6 +951,15 @@ def build_figure(sprite: Sprite, name: str, rig: Rig | None = None, height_mm: f
         parts[p.name] = objs
         offsets[p.name] = move
 
+    # Booleans on a smoothed surface can leave flat, zero-volume slivers where faces meet: not material.
+    def unsliver(n):
+        parts[n] = {c: Manifold.batch_boolean([q for q in m.decompose() if q.volume() > 1e-3] or [Manifold()],
+                                              OpType.Add) for c, m in parts[n].items()}
+
+    if smooth > 0:
+        for n in names:
+            unsliver(n)
+
     # A part cut from the sprite can leave a few loose pixels (a sliver beside a lifted prop): keep the
     # largest piece and drop crumbs, saying so. A piece over a tenth of the part is kept (and fails checks).
     for n in names:
@@ -847,10 +977,19 @@ def build_figure(sprite: Sprite, name: str, rig: Rig | None = None, height_mm: f
                          f"check the rig)")
 
     # A part moved away (a head lifted by the clearance) must not run into the body above it (a tail over
-    # an ear): the body gives way.
+    # an ear): the body gives way. (Smoothed parts are dense meshes: evaluate each colour first, since one
+    # boolean over all their pending operations at once can run out of memory.)
+    if smooth > 0:
+        for objs in parts.values():
+            for m in objs.values():
+                m.num_tri()
     for n in names:
         if n != "body" and n not in is_prop:
             moved = Manifold.batch_boolean(list(parts[n].values()), OpType.Add).translate(offsets[n])
+            if smooth > 0:  # cut only the overlap, if any: a smoothed part is a dense mesh
+                moved = Manifold.batch_boolean(list(parts["body"].values()), OpType.Add) ^ moved
+                if moved.volume() < 1e-6:
+                    continue
             parts["body"] = _cut(parts["body"], moved)
 
     # Assemble: move parts by their offsets, drop empty colour objects.
@@ -858,10 +997,14 @@ def build_figure(sprite: Sprite, name: str, rig: Rig | None = None, height_mm: f
     for n in names:
         objs = [(hexes[c], m.translate(offsets[n])) for c, m in sorted(parts[n].items()) if not m.is_empty()]
         kind = "prop" if n in is_prop else ("body" if n == "body" else ("head" if n == "head" else "arm"))
-        built.append(Part(n, kind, objs, voxels[n], lying=n in is_prop))
-    fig = Figure(name, pitch, k, built, hexes, base=False, notes=notes,
+        built.append(Part(n, kind, objs, voxels[n], lying=n in is_prop, thinnest_mm=thinnest.get(n)))
+    fig = Figure(name, pitch, k, built, hexes, base=False, notes=notes, smooth=smooth,
                  grips={n: {"centre": [float(v) for v in c], "part": h} for n, (c, _, _, h) in grips.items()},
-                 held={p.name: list(p.held_by) for p in rig.props})
+                 held={p.name: list(p.held_by) for p in rig.props}, joints=joints)
+
+    if lego:
+        fig.lego = _minifig_sole(fig, built, part_ids, hexes, profile, colour_at)
+        return fig
 
     # A base, if asked or needed: the body stands on it.
     stands, margin = stability(fig.assembled)
@@ -884,11 +1027,52 @@ def build_figure(sprite: Sprite, name: str, rig: Rig | None = None, height_mm: f
             p.objects = [(c, m.translate([0, text_band / 2, base_height])) for c, m in p.objects]
         for gr in fig.grips.values():
             gr["centre"] = [gr["centre"][0], gr["centre"][1] + text_band / 2, gr["centre"][2] + base_height]
+        for j in fig.joints.values():
+            j["mouth"] = [j["mouth"][0], j["mouth"][1] + text_band / 2, j["mouth"][2] + base_height]
         fig.base = True
     return fig
 
 
-BUILD_KEYS = ("height_mm", "colours", "label", "base", "min_feature", "depth_gain", "max_half", "grip_height")
+def _minifig_sole(fig: Figure, built: list, part_ids: dict, hexes: list, profile: Profile, colour_at) -> dict:
+    """Stand the figure on a sole of whole studs (two wide and one deep, like a minifig's legs, or more if its
+    feet are bigger), a plate tall, with an anti-stud hole under every stud position. Everything moves up by
+    the sole's height. Returns where the holes are (assembled, z = 0 at the sole's underside)."""
+    p = profile
+    body = next(q for q in built if q.name == "body")
+    feet = body.solid ^ box([1e4, 1e4, 0.5], center=False).translate([-5e3, -5e3, 0.0])
+    lo, hi = np.array(feet.bounding_box()).reshape(2, 3)
+    nx = max(2, math.ceil((hi[0] - lo[0] + 2 * p.side_gap) / p.pitch - 1e-6))
+    ny = max(1, math.ceil((hi[1] - lo[1] + 2 * p.side_gap) / p.pitch - 1e-6))
+    cx, cy = (lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2
+    ox, oy, h = nx * p.pitch - 2 * p.side_gap, ny * p.pitch - 2 * p.side_gap, p.plate_height
+    sole = box([ox, oy, h], center=False).translate([cx - ox / 2, cy - oy / 2, -h])
+    hole_r = p.stud_diameter / 2 + p.anti_stud_fit + p.xy_compensation
+    depth = p.stud_height + 0.2
+    studs = []
+    for i in range(nx):
+        for j in range(ny):
+            x, y = cx + (i + 0.5 - nx / 2) * p.pitch, cy + (j + 0.5 - ny / 2) * p.pitch
+            sole -= cylinder(depth + 0.01, hole_r, segments=64).translate([x, y, -h - 0.01])
+            studs.append([float(x), float(y + 0.0)])
+    ids = part_ids["body"]
+    bottom = np.nonzero((ids >= 0).any(1))[0].max()
+    xs = np.nonzero(ids[bottom] >= 0)[0]
+    colour = colour_at("body", (xs.min() + xs.max() + 1) / 2, bottom)
+    body.objects.append((hexes[colour], sole))
+    for q in built:
+        q.objects = [(c, m.translate([0, 0, h])) for c, m in q.objects]
+    for gr in fig.grips.values():
+        gr["centre"] = [gr["centre"][0], gr["centre"][1], gr["centre"][2] + h]
+    for j in fig.joints.values():
+        j["mouth"] = [j["mouth"][0], j["mouth"][1], j["mouth"][2] + h]
+    fig.notes.append(f"lego minifig: sole {nx}x{ny} studs, {'a minifig footprint' if (nx, ny) == (2, 1) else 'wider than a minifig'}"
+                     f"; hands and bars for the {p.pin_diameter} mm bar")
+    return {"kind": "minifig", "sole_studs": [nx, ny], "studs": studs, "hole_diameter": round(2 * hole_r, 3),
+            "hole_depth": round(depth, 3), "bar": p.pin_diameter, "sole_height": h}
+
+
+BUILD_KEYS = ("height_mm", "colours", "label", "base", "min_feature", "depth_gain", "max_half", "grip_height",
+              "smooth")
 
 
 def figure_from_file(path: str, name: str | None = None, frame: str | None = None, rig: str | dict | None = None,
@@ -903,6 +1087,10 @@ def figure_from_file(path: str, name: str | None = None, frame: str | None = Non
         settings = {k: rig[k] for k in BUILD_KEYS if k in rig}
         name = name or rig.get("name")
         rig = Rig.from_dict(rig)
+    if kw.get("lego"):  # a minifig is minifig height, whatever the rig's own height for a display figure
+        settings.pop("height_mm", None)
+        if kw.get("height_mm") is None:
+            kw["height_mm"] = kw.get("profile", FDM_04).minifig_height
     settings.update({k: v for k, v in kw.items() if v is not None})
     name = name or os.path.splitext(os.path.basename(path))[0]
     return build_figure(load_sprite(path, frame), name, rig, **settings)
@@ -919,16 +1107,21 @@ def report(fig: Figure) -> dict:
         plo, phi = np.array(solid.bounding_box()).reshape(2, 3)
         parts[p.name] = {
             "pieces": len(solid.decompose()),
-            "thinnest_mm": round(thinnest_wall(p.voxels) * fig.pitch, 2),
+            "thinnest_mm": round(p.thinnest_mm if p.thinnest_mm is not None else thinnest_wall(p.voxels) * fig.pitch, 2),
             "overhang_mm2": round(overhang_area(p.voxels, fig.pitch, p.lying), 1),
             "prints": "lying on its back" if p.lying else "upright",
             "colours": len(p.objects),
             "size_mm": [round(float(v), 1) for v in phi - plo],
         }
     used = sorted({c for p in fig.parts for c, _ in p.objects})
-    return {"name": fig.name, "height_mm": round(float(hi[2] - lo[2]), 1), "pitch_mm": round(fig.pitch, 3),
+    out = {"name": fig.name, "height_mm": round(float(hi[2] - lo[2]), 1), "pitch_mm": round(fig.pitch, 3),
             "base": fig.base, "stands": bool(stands), "stability_margin_mm": round(float(margin), 2),
             "colours": used, "parts": parts, "notes": fig.notes}
+    if fig.smooth:
+        out["smooth"] = fig.smooth
+    if fig.lego:
+        out["lego"] = fig.lego
+    return out
 
 
 def write_figure(fig: Figure, out_dir: str) -> dict:

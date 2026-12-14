@@ -45,6 +45,10 @@ def main(argv=None) -> None:
     f.add_argument("--min-feature", type=float, dest="min_feature", help="thinnest feature in mm (>= min_wall)")
     f.add_argument("--base", action=argparse.BooleanOptionalAction, default=None,
                    help="stand it on a round base (default: only if it would not stand without one)")
+    f.add_argument("--smooth", type=float, metavar="0..1",
+                   help="soften the pixel-voxels: 0 crisp voxels (default), 1 a soft sculpted toy; joints stay exact")
+    f.add_argument("--lego", choices=["minifig"],
+                   help="minifig interface: minifig height, hands for the 3.18 mm bar, a 1x2 sole on studs")
     f.add_argument("--profile", default="fdm-0.4")
     a = ap.parse_args(argv)
     profile = PROFILES[a.profile]
@@ -59,7 +63,8 @@ def main(argv=None) -> None:
         print(json.dumps(check(m).__dict__))
     elif a.cmd == "figure":
         fig = figure_from_file(a.sprite, name=a.name, frame=a.frame, rig=a.rig, profile=profile, label=a.label,
-                               height_mm=a.height_mm, colours=a.colours, min_feature=a.min_feature, base=a.base)
+                               height_mm=a.height_mm, colours=a.colours, min_feature=a.min_feature, base=a.base,
+                               smooth=a.smooth, lego=a.lego)
         print(json.dumps(write_figure(fig, a.out), indent=1))
     elif a.cmd == "joints":
         os.makedirs(a.out, exist_ok=True)

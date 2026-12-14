@@ -138,7 +138,7 @@ def grip_clip(height: float, profile: Profile = FDM_04, up: bool = False, down: 
     from the front snaps and stays. The cavity runs on past the ring by `reach`, up and/or down, where the
     bar goes."""
     bar_r = profile.pin_diameter / 2
-    bore = bar_r + 0.05 + profile.xy_compensation
+    bore = bar_r + profile.grip_fit + profile.xy_compensation
     wall = max(profile.min_wall, 1.2)
     ro = bore + wall
     ring = cylinder(height, ro, segments=64).translate([0, 0, -height / 2])
