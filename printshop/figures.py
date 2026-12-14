@@ -37,7 +37,7 @@ from PIL import Image
 
 from .geom import box, cylinder, place
 from .joints import PEG_BULB, PEG_DIAMETER, PEG_LENGTH, grip_bar, grip_clip, snap_peg, snap_socket
-from .checks import stability
+from .checks import mesh_pieces, stability
 from .profiles import FDM_04, Profile
 
 BAR_REACH = 2.5  # how far an accessory's bar runs past the hand's ring, each way it may
@@ -501,7 +501,29 @@ class Part:
 
     @property
     def solid(self) -> Manifold:
+        """The part as one solid. Costly for a smoothed part: its colours meet on shared faces, and the
+        union of Sister Mallow's body at --smooth 0.5 took over 12 GB. The checks and the plate use
+        `volume`, `bounds` and `pieces` instead, which never union."""
         return Manifold.batch_boolean([m for _, m in self.objects], OpType.Add)
+
+    def volume(self) -> float:
+        """The part's volume, from its disjoint colour objects: no union (see `solid`)."""
+        return sum(m.volume() for _, m in self.objects)
+
+    def bounds(self, transform: np.ndarray | None = None) -> np.ndarray:
+        """The part's box, [low, high], optionally after a 3x4 transform: no union (see `solid`)."""
+        ms = [m.transform(transform) if transform is not None else m for _, m in self.objects]
+        boxes = np.array([np.array(m.bounding_box()).reshape(2, 3) for m in ms])
+        return np.array([boxes[:, 0].min(0), boxes[:, 1].max(0)])
+
+    def pieces(self) -> int:
+        """How many separate pieces the part prints as. Worked out on the colour objects' meshes, joined
+        where they share a vertex position (colours cut from one smoothed surface share the vertices along
+        their seam): no union, and no `Manifold.decompose`, which on a smoothed body took gigabytes. Colours
+        that only touch face to face (a base disc under the feet) share no vertex, so when the meshes say
+        more than one piece, the exact union has the last word."""
+        n = mesh_pieces([m for _, m in self.objects])
+        return n if n <= 1 else len(self.solid.decompose())
 
     def print_pose(self) -> np.ndarray:
         """The rotation that puts it in its print orientation (as a 3x4 matrix)."""
@@ -527,6 +549,17 @@ class Figure:
     lego: dict | None = None  # minifig mode: the sole's studs and the interface sizes
 
     @property
+    def solids(self) -> list:
+        """Every colour object of every part, in assembled position. They are disjoint, so the figure's
+        volume, centre of mass and box are theirs together, with no union (see checks.stability)."""
+        return [m for p in self.parts for _, m in p.objects]
+
+    def bounds(self) -> np.ndarray:
+        """The assembled figure's bounding box, [[x, y, z] low, [x, y, z] high], without a union."""
+        boxes = np.array([np.array(s.bounding_box()).reshape(2, 3) for s in self.solids])
+        return np.array([boxes[:, 0].min(0), boxes[:, 1].max(0)])
+
+    @property
     def assembled(self) -> Manifold:
         return Manifold.batch_boolean([p.solid for p in self.parts], OpType.Add)
 
@@ -541,10 +574,10 @@ class Figure:
     def plate(self, gap: float = 5.0, width: float = 180.0):
         """The parts laid out to print, each in its print orientation, in rows across the bed."""
         out, x, y, row = [], 0.0, 0.0, 0.0
-        for p in sorted(self.parts, key=lambda p: -p.solid.volume()):
+        for p in sorted(self.parts, key=lambda p: -p.volume()):
             pose = p.print_pose()
             objs = [(c, m.transform(pose)) for c, m in p.objects]
-            lo, hi = np.array(Manifold.batch_boolean([m for _, m in objs], OpType.Add).bounding_box()).reshape(2, 3)
+            lo, hi = p.bounds(pose)
             if x and x + hi[0] - lo[0] > width:
                 x, y, row = 0.0, y + row + gap, 0.0
             for i, (c, m) in enumerate(objs):
@@ -1007,11 +1040,11 @@ def build_figure(sprite: Sprite, name: str, rig: Rig | None = None, height_mm: f
         return fig
 
     # A base, if asked or needed: the body stands on it.
-    stands, margin = stability(fig.assembled)
+    stands, margin = stability(fig.solids)
     if base or (base is None and (not stands or margin < min_margin)):
         if base is None:
             notes.append(f"base added: on its own feet its centre of mass is {margin:.1f} mm inside the footprint")
-        lo, hi = np.array(fig.assembled.bounding_box()).reshape(2, 3)
+        lo, hi = fig.bounds()
         cx = (lo[0] + hi[0]) / 2
         text_band = 5 * profile.min_wall + 2.0 if label else 0.0
         radius = max((hi[0] - lo[0]) / 2 * 0.75, max(-lo[1], hi[1]) + text_band + 1.5, 14.0)
@@ -1098,15 +1131,13 @@ def figure_from_file(path: str, name: str | None = None, frame: str | None = Non
 
 def report(fig: Figure) -> dict:
     """What a printer needs to know: size, stability, each part's pieces, thinnest wall, support, colours."""
-    asm = fig.assembled
-    lo, hi = np.array(asm.bounding_box()).reshape(2, 3)
-    stands, margin = stability(asm)
+    lo, hi = fig.bounds()
+    stands, margin = stability(fig.solids)
     parts = {}
     for p in fig.parts:
-        solid = p.solid
-        plo, phi = np.array(solid.bounding_box()).reshape(2, 3)
+        plo, phi = p.bounds()
         parts[p.name] = {
-            "pieces": len(solid.decompose()),
+            "pieces": p.pieces(),
             "thinnest_mm": round(p.thinnest_mm if p.thinnest_mm is not None else thinnest_wall(p.voxels) * fig.pitch, 2),
             "overhang_mm2": round(overhang_area(p.voxels, fig.pitch, p.lying), 1),
             "prints": "lying on its back" if p.lying else "upright",
@@ -1144,7 +1175,7 @@ def lineup(figures: list, gap: float = 8.0) -> list:
     """All figures, assembled, side by side along X: [(name, Manifold, colour)]."""
     out, x = [], 0.0
     for f in figures:
-        lo, hi = np.array(f.assembled.bounding_box()).reshape(2, 3)
+        lo, hi = f.bounds()
         for n, m, c, _ in f.objects():
             out.append((n, m.translate([x - lo[0], 0, -lo[2]]), c))
         x += hi[0] - lo[0] + gap

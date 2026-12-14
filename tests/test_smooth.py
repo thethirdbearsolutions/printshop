@@ -130,3 +130,19 @@ def test_smoothed_statue_is_one_piece_with_no_thin_features(sprite_file):  # noq
     assert len(body.decompose()) == 1 and report(fig)["stands"]
     # Measured on the finished solid, independently of the grid the surface was made on.
     assert thinnest_feature(body, 0.15, [FDM_04.min_wall - 0.15]) > 0
+
+
+@pytest.mark.parametrize("knob", [0.0] + KNOBS)
+def test_measures_without_a_union_agree_with_the_union(figures, knob):
+    """A smoothed part's union can exhaust memory (Sister Mallow's body took over 12 GB), so the checks
+    measure its colours without one. They must agree with the union where the union is cheap."""
+    from printshop.checks import stability
+    fig = figures[knob]
+    for p in fig.parts:
+        u = p.solid
+        assert p.pieces() == len(u.decompose()), p.name
+        assert p.volume() == pytest.approx(u.volume(), rel=1e-6), p.name
+        assert np.allclose(p.bounds(), np.array(u.bounding_box()).reshape(2, 3)), p.name
+    s_list, m_list = stability(fig.solids)
+    s_union, m_union = stability(fig.assembled)
+    assert s_list == s_union and m_list == pytest.approx(m_union, abs=0.05)

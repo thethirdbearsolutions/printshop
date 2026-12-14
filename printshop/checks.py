@@ -41,16 +41,57 @@ def _hull_2d(points: np.ndarray) -> np.ndarray:
     return np.array(lower[:-1] + upper[:-1])
 
 
-def stability(m: Manifold, contact_band: float = 0.3) -> tuple[bool, float]:
+def mesh_pieces(solids) -> int:
+    """Connected pieces of one or more meshes, joined wherever two share a vertex position (to 1 µm)."""
+    verts, tris, off = [], [], 0
+    for s in solids:
+        mesh = s.to_mesh()
+        v = mesh.vert_properties[:, :3]
+        if not len(v):
+            continue
+        verts.append(np.round(v.astype(float), 3))
+        tris.append(np.asarray(mesh.tri_verts) + off)
+        off += len(v)
+    if not verts:
+        return 0
+    _, ids = np.unique(np.concatenate(verts), axis=0, return_inverse=True)
+    ids = ids.ravel()
+    t = ids[np.concatenate(tris)]
+    lab = np.arange(ids.max() + 1)
+    while True:  # min-label propagation over triangles, with pointer jumping
+        low = lab[t].min(1)
+        new = lab.copy()
+        for k in range(3):
+            np.minimum.at(new, t[:, k], low)
+        new = new[new]
+        if np.array_equal(new, lab):
+            break
+        lab = new
+    return len(np.unique(lab[t[:, 0]]))
+
+
+def stability(m, contact_band: float = 0.3) -> tuple[bool, float]:
     """Does the part stand on its lowest face? Returns (stands, margin): the margin is how far
-    the centre of mass sits inside the footprint's edge (negative = it tips over)."""
-    mesh = m.to_mesh()
-    v = mesh.vert_properties[:, :3].astype(float)
-    t = np.asarray(mesh.tri_verts)
-    # Centre of mass of a closed triangle mesh, by signed tetrahedra from the origin.
-    a, b, c = v[t[:, 0]], v[t[:, 1]], v[t[:, 2]]
-    vol = np.einsum("ij,ij->i", a, np.cross(b, c)) / 6.0
-    com = ((a + b + c) / 4.0 * vol[:, None]).sum(0) / vol.sum()
+    the centre of mass sits inside the footprint's edge (negative = it tips over).
+
+    `m` is one Manifold or a list of them (a figure's parts, as assembled). A list is never unioned:
+    the union of smooth parts' meshes is large enough to exhaust memory (Sister Mallow at --smooth 0.5
+    needed over 11 GB), and where parts overlap at their joints the overlap is a few cubic millimetres,
+    which moves the centre of mass by far less than the margin's rounding."""
+    solids = m if isinstance(m, (list, tuple)) else [m]
+    total, moment, verts = 0.0, np.zeros(3), []
+    for s in solids:
+        mesh = s.to_mesh()
+        v = mesh.vert_properties[:, :3].astype(float)
+        t = np.asarray(mesh.tri_verts)
+        # Centre of mass of a closed triangle mesh, by signed tetrahedra from the origin.
+        a, b, c = v[t[:, 0]], v[t[:, 1]], v[t[:, 2]]
+        vol = np.einsum("ij,ij->i", a, np.cross(b, c)) / 6.0
+        total += vol.sum()
+        moment += ((a + b + c) / 4.0 * vol[:, None]).sum(0)
+        verts.append(v)
+    v = np.concatenate(verts)
+    com = moment / total
     foot = v[v[:, 2] <= v[:, 2].min() + contact_band][:, :2]
     hull = _hull_2d(foot)
     if len(hull) < 3:
